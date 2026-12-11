@@ -26,10 +26,9 @@ OM_SINGLE_RUNS_URL = "https://single-runs-api.open-meteo.com/v1/forecast"
 # (model id, first run available). Unknown ids are rejected by the API and logged, not fatal.
 OM_MODELS = [
     ("ecmwf_ifs", "2024-03-14"),             # ECMWF IFS HRES 9 km (confirmed id)
-    ("ecmwf_aifs025_single", "2026-04-02"),  # ECMWF AI model   [id unverified]
-    ("gfs_global", "2026-04-02"),            # NOAA GFS         [id unverified]
-    ("icon_global", "2026-04-02"),           # DWD ICON         [id unverified]
-    ("jma_gsm", "2026-04-02"),               # JMA GSM, covers East Asia [id unverified]
+    ("ecmwf_aifs025_single", "2026-04-02"),  # ECMWF AI model   (confirmed 2026-12-11)
+    ("gfs_global", "2026-04-02"),            # NOAA GFS         (confirmed 2026-12-11)
+    ("icon_global", "2026-04-02"),           # DWD ICON         (confirmed 2026-12-11)
 ]
 OM_HOURLY_VARS = [
     "wind_speed_10m", "wind_direction_10m",
