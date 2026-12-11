@@ -1,6 +1,10 @@
-"""Every 10 min: save wind-unit rows from Taipower's live per-unit feed.
+"""Every 5-10 min: save Taipower's live per-unit feed.
 
-Output: $DATA_DIR/raw/taipower_live/YYYY-MM.csv (times in Taiwan time, UTC+8).
+Outputs (times in Taiwan time, UTC+8):
+  $DATA_DIR/raw/taipower_live/YYYY-MM.csv    every wind unit, with Taipower's remark (備註)
+  $DATA_DIR/raw/taipower_totals/YYYY-MM.csv  per fuel type: unit count, capacity, net MW
+                                             (solar, gas, ... and their sum ~ system demand:
+                                              curtailment-risk features for the model)
 Skips writing if the feed's timestamp has not changed since the last run.
 """
 import csv, html, json, re, sys, urllib.request
@@ -8,8 +12,10 @@ from datetime import datetime, timezone
 from config import RAW, TAIPOWER_LIVE_URLS, USER_AGENT, SITE_UNIT_NAME, ensure_dirs
 
 OUT_DIR = RAW / "taipower_live"
+TOT_DIR = RAW / "taipower_totals"
 STATE = OUT_DIR / "_last_data_time.txt"
-FIELDS = ["data_time_tw", "fetched_utc", "fuel", "group", "unit", "capacity_mw", "net_mw"]
+FIELDS = ["data_time_tw", "fetched_utc", "fuel", "group", "unit", "capacity_mw", "net_mw", "remark"]
+TOT_FIELDS = ["data_time_tw", "fetched_utc", "fuel", "units", "capacity_mw", "net_mw"]
 
 def clean(s):
     return html.unescape(re.sub(r"<[^>]+>", "", str(s))).strip()
@@ -19,26 +25,37 @@ def to_float(s):
     return float(m.group(1)) if m else None
 
 def parse(payload):
-    """Return (data_time 'YYYY-MM-DD HH:MM', rows). Handles both feed formats:
+    """Return (data_time 'YYYY-MM-DD HH:MM', wind_rows, totals). Handles both feed formats:
     official open data: {"DateTime": "...T09:30:00", "aaData": [{"機組類型":..., "機組名稱":..., ...}]}
-    website genary.json: {"": "2026-12-07 15:00", "aaData": [[type, group, name, cap, net, ...]]}"""
+    website genary.json: {"": "2026-12-07 15:00", "aaData": [[type, group, name, cap, net, %, remark]]}"""
     raw_time = payload.get("DateTime") or payload.get("") or payload.get("time") or ""
     data_time = raw_time.replace("T", " ")[:16]
-    rows = []
+    rows, totals = [], {}
     for r in payload.get("aaData", []):
         if isinstance(r, dict):
             fuel, group, unit = r.get("機組類型", ""), "", r.get("機組名稱", "")
-            cap, net = r.get("裝置容量(MW)", ""), r.get("淨發電量(MW)", "")
+            cap, net, remark = r.get("裝置容量(MW)", ""), r.get("淨發電量(MW)", ""), r.get("備註", "")
         else:
             fuel, group, unit, cap, net = r[0], r[1], r[2], r[3], r[4]
+            remark = r[6] if len(r) > 6 else ""
         fuel, unit = clean(fuel), clean(unit)
-        if "風" not in fuel and "Wind" not in fuel:
+        if not fuel or "小計" in unit:          # subtotal rows: we sum units ourselves
             continue
-        if "小計" in unit:          # subtotal row
-            continue
-        rows.append({"fuel": fuel, "group": clean(group), "unit": unit,
-                     "capacity_mw": to_float(clean(cap)), "net_mw": to_float(clean(net))})
-    return data_time, rows
+        cap_f, net_f = to_float(clean(cap)), to_float(clean(net))
+        t = totals.setdefault(fuel, {"fuel": fuel, "units": 0, "capacity_mw": 0.0, "net_mw": 0.0})
+        t["units"] += 1
+        t["capacity_mw"] += cap_f or 0.0
+        t["net_mw"] += net_f or 0.0
+        if "風" in fuel or "Wind" in fuel:
+            rows.append({"fuel": fuel, "group": clean(group), "unit": unit,
+                         "capacity_mw": cap_f, "net_mw": net_f, "remark": clean(remark)})
+    tot = [{**t, "capacity_mw": round(t["capacity_mw"], 1), "net_mw": round(t["net_mw"], 1)}
+           for t in totals.values()]
+    if tot:
+        tot.append({"fuel": "ALL", "units": sum(t["units"] for t in tot),
+                    "capacity_mw": round(sum(t["capacity_mw"] for t in tot), 1),
+                    "net_mw": round(sum(t["net_mw"] for t in tot), 1)})
+    return data_time, rows, tot
 
 def fetch():
     """Try each live URL in turn; return the first JSON payload. Raise if all fail."""
@@ -53,24 +70,39 @@ def fetch():
             print(f"WARN {url} -> {e}", file=sys.stderr)
     raise RuntimeError("all Taipower URLs failed: " + " | ".join(errors))
 
+def append(path, fields, records):
+    """Append records; if the file has an older header, rewrite it with the new columns first."""
+    if path.exists():
+        with path.open(newline="", encoding="utf-8") as f:
+            old = list(csv.DictReader(f))
+            f.seek(0)
+            header = next(csv.reader(f), [])
+        if header != fields:
+            with path.open("w", newline="", encoding="utf-8") as f:
+                w = csv.DictWriter(f, fieldnames=fields, extrasaction="ignore")
+                w.writeheader(); w.writerows(old)
+    new = not path.exists()
+    with path.open("a", newline="", encoding="utf-8") as f:
+        w = csv.DictWriter(f, fieldnames=fields, extrasaction="ignore")
+        if new: w.writeheader()
+        w.writerows(records)
+
 def main():
-    ensure_dirs(); OUT_DIR.mkdir(parents=True, exist_ok=True)
-    data_time, rows = parse(fetch())
+    ensure_dirs(); OUT_DIR.mkdir(parents=True, exist_ok=True); TOT_DIR.mkdir(parents=True, exist_ok=True)
+    data_time, rows, totals = parse(fetch())
     if not data_time or not rows:
         print("ERROR: feed returned no time or no wind rows", file=sys.stderr); return 1
     if STATE.exists() and STATE.read_text().strip() == data_time:
         print(f"unchanged {data_time}"); return 0
     fetched = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-    out = OUT_DIR / f"{data_time[:7]}.csv"
-    new = not out.exists()
-    with out.open("a", newline="", encoding="utf-8") as f:
-        w = csv.DictWriter(f, fieldnames=FIELDS)
-        if new: w.writeheader()
-        for r in rows:
-            w.writerow({"data_time_tw": data_time, "fetched_utc": fetched, **r})
+    stamp = {"data_time_tw": data_time, "fetched_utc": fetched}
+    append(OUT_DIR / f"{data_time[:7]}.csv", FIELDS, [{**stamp, **r} for r in rows])
+    append(TOT_DIR / f"{data_time[:7]}.csv", TOT_FIELDS, [{**stamp, **t} for t in totals])
     STATE.write_text(data_time)
     site = next((r for r in rows if r["unit"] == SITE_UNIT_NAME), None)
-    print(f"saved {data_time}: {len(rows)} wind units; {SITE_UNIT_NAME} = {site['net_mw'] if site else 'NOT FOUND'} MW")
+    allrow = next((t for t in totals if t["fuel"] == "ALL"), {})
+    print(f"saved {data_time}: {len(rows)} wind units; {SITE_UNIT_NAME} = {site['net_mw'] if site else 'NOT FOUND'} MW"
+          f" (remark: {site['remark'] if site else '-'}); all units = {allrow.get('net_mw')} MW")
     return 0 if site else 2
 
 if __name__ == "__main__":
