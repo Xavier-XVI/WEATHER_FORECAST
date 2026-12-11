@@ -14,8 +14,11 @@ DATA_DIR = Path(os.environ.get("FORMOSA_DATA_DIR", Path.home() / "FormosaForecas
 RAW = DATA_DIR / "raw"
 LOG_DIR = DATA_DIR / "logs"
 
-# --- Taipower endpoints ---
-TAIPOWER_LIVE_URL = "https://www.taipower.com.tw/d006/loadGraph/loadGraph/data/genary.json"
+# --- Taipower endpoints (live feed: tried in order) ---
+TAIPOWER_LIVE_URLS = [
+    "https://service.taipower.com.tw/data/opendata/apply/file/d006001/001.json",  # official open data (data.gov.tw 8931)
+    "https://www.taipower.com.tw/d006/loadGraph/loadGraph/data/genary.json",       # website feed (same numbers)
+]
 TAIPOWER_ARCHIVE_URL = "https://service.taipower.com.tw/data/opendata/apply/file/d006010/001.json"
 
 # --- Open-Meteo Single Runs API (free tier = non-commercial use only) ---
