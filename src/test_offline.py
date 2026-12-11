@@ -11,6 +11,12 @@ t, rows = ct.parse(payload)
 assert t == "2026-12-07 15:00" and len(rows) == 3, rows
 assert rows[0]["unit"] == "海洋竹南" and rows[0]["net_mw"] == 19.7
 assert rows[1]["unit"] == "觀威觀音&桃威新屋" and rows[2]["capacity_mw"] is None
+official = {"DateTime": "2026-12-11T09:30:00", "aaData": [
+  {"機組類型":"燃氣","機組名稱":"大潭CC#1","裝置容量(MW)":"742.7","淨發電量(MW)":"566.9"},
+  {"機組類型":"風力","機組名稱":"海洋竹南","裝置容量(MW)":"128.0","淨發電量(MW)":"92.4"},
+  {"機組類型":"風力","機組名稱":"小計(註5)","裝置容量(MW)":"4187.1(6.813%)","淨發電量(MW)":"4310.5(13.975%)"}]}
+t2, rows2 = ct.parse(official)
+assert t2 == "2026-12-11 09:30" and len(rows2) == 1 and rows2[0]["net_mw"] == 92.4, rows2
 ct.fetch = lambda: payload
 assert ct.main() == 0 and ct.main() == 0
 lines = open(config.RAW / "taipower_live/2026-12.csv").read().splitlines()
