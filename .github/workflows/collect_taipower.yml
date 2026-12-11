@@ -15,7 +15,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - name: Fetch live per-unit wind output
         run: cd src && FORMOSA_DATA_DIR=../data python3 collect_taipower.py
       - name: Commit new data
