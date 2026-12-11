@@ -7,7 +7,7 @@ Outputs (times in Taiwan time, UTC+8):
                                               curtailment-risk features for the model)
 Skips writing if the feed's timestamp has not changed since the last run.
 """
-import csv, html, json, re, sys, urllib.request
+import csv, html, json, re, sys, time, urllib.request
 from datetime import datetime, timezone
 from config import RAW, TAIPOWER_LIVE_URLS, USER_AGENT, SITE_UNIT_NAME, ensure_dirs
 
@@ -57,17 +57,22 @@ def parse(payload):
                     "net_mw": round(sum(t["net_mw"] for t in tot), 1)})
     return data_time, rows, tot
 
-def fetch():
-    """Try each live URL in turn; return the first JSON payload. Raise if all fail."""
+def fetch(attempts=3, wait=10):
+    """Try each live URL in turn (each up to 3 times, 10 s apart: GitHub runners sometimes
+    time out on the TLS handshake); return the first JSON payload. Raise if all fail."""
     errors = []
     for url in TAIPOWER_LIVE_URLS:
-        try:
-            req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
-            with urllib.request.urlopen(req, timeout=30) as resp:
-                return json.loads(resp.read().decode("utf-8-sig"))
-        except Exception as e:      # HTTP 403, timeout, bad JSON...
-            errors.append(f"{url} -> {e}")
-            print(f"WARN {url} -> {e}", file=sys.stderr)
+        for i in range(attempts):
+            try:
+                req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
+                with urllib.request.urlopen(req, timeout=30) as resp:
+                    return json.loads(resp.read().decode("utf-8-sig"))
+            except Exception as e:      # HTTP 403, timeout, bad JSON...
+                errors.append(f"{url} -> {e}")
+                print(f"WARN try {i + 1} {url} -> {e}", file=sys.stderr)
+                if "403" in str(e) or i == attempts - 1:
+                    break               # refused: retrying won't help
+                time.sleep(wait)
     raise RuntimeError("all Taipower URLs failed: " + " | ".join(errors))
 
 def append(path, fields, records):
