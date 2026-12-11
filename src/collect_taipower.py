@@ -5,7 +5,7 @@ Skips writing if the feed's timestamp has not changed since the last run.
 """
 import csv, html, json, re, sys, urllib.request
 from datetime import datetime, timezone
-from config import RAW, TAIPOWER_LIVE_URL, USER_AGENT, SITE_UNIT_NAME, ensure_dirs
+from config import RAW, TAIPOWER_LIVE_URLS, USER_AGENT, SITE_UNIT_NAME, ensure_dirs
 
 OUT_DIR = RAW / "taipower_live"
 STATE = OUT_DIR / "_last_data_time.txt"
@@ -19,24 +19,39 @@ def to_float(s):
     return float(m.group(1)) if m else None
 
 def parse(payload):
-    """Return (data_time, rows) from a genary.json payload."""
-    data_time = payload.get("") or payload.get("time") or ""
+    """Return (data_time 'YYYY-MM-DD HH:MM', rows). Handles both feed formats:
+    official open data: {"DateTime": "...T09:30:00", "aaData": [{"機組類型":..., "機組名稱":..., ...}]}
+    website genary.json: {"": "2026-12-07 15:00", "aaData": [[type, group, name, cap, net, ...]]}"""
+    raw_time = payload.get("DateTime") or payload.get("") or payload.get("time") or ""
+    data_time = raw_time.replace("T", " ")[:16]
     rows = []
     for r in payload.get("aaData", []):
-        fuel = clean(r[0])
+        if isinstance(r, dict):
+            fuel, group, unit = r.get("機組類型", ""), "", r.get("機組名稱", "")
+            cap, net = r.get("裝置容量(MW)", ""), r.get("淨發電量(MW)", "")
+        else:
+            fuel, group, unit, cap, net = r[0], r[1], r[2], r[3], r[4]
+        fuel, unit = clean(fuel), clean(unit)
         if "風" not in fuel and "Wind" not in fuel:
             continue
-        unit = clean(r[2])
         if "小計" in unit:          # subtotal row
             continue
-        rows.append({"fuel": fuel, "group": clean(r[1]), "unit": unit,
-                     "capacity_mw": to_float(clean(r[3])), "net_mw": to_float(clean(r[4]))})
+        rows.append({"fuel": fuel, "group": clean(group), "unit": unit,
+                     "capacity_mw": to_float(clean(cap)), "net_mw": to_float(clean(net))})
     return data_time, rows
 
 def fetch():
-    req = urllib.request.Request(TAIPOWER_LIVE_URL, headers={"User-Agent": USER_AGENT})
-    with urllib.request.urlopen(req, timeout=30) as resp:
-        return json.loads(resp.read().decode("utf-8-sig"))
+    """Try each live URL in turn; return the first JSON payload. Raise if all fail."""
+    errors = []
+    for url in TAIPOWER_LIVE_URLS:
+        try:
+            req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
+            with urllib.request.urlopen(req, timeout=30) as resp:
+                return json.loads(resp.read().decode("utf-8-sig"))
+        except Exception as e:      # HTTP 403, timeout, bad JSON...
+            errors.append(f"{url} -> {e}")
+            print(f"WARN {url} -> {e}", file=sys.stderr)
+    raise RuntimeError("all Taipower URLs failed: " + " | ".join(errors))
 
 def main():
     ensure_dirs(); OUT_DIR.mkdir(parents=True, exist_ok=True)
