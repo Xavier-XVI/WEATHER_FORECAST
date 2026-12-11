@@ -21,7 +21,7 @@ on:
 permissions:
   contents: write
 concurrency:
-  group: data-writer
+  group: nwp
   cancel-in-progress: false
 jobs:
   collect:
