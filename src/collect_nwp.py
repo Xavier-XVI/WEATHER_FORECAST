@@ -31,11 +31,7 @@ def path_for(model, run):
 def load_set(p):
     return set(p.read_text().split()) if p.exists() else set()
 
-def fetch(model, run):
-    q = {"latitude": SITE_LAT, "longitude": SITE_LON, "run": run.strftime("%Y-%m-%dT%H:%M"),
-         "hourly": ",".join(OM_HOURLY_VARS), "models": model,
-         "wind_speed_unit": "ms", "timezone": "GMT"}
-    url = OM_SINGLE_RUNS_URL + "?" + urllib.parse.urlencode(q)
+def fetch_once(url):
     req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
     try:
         with urllib.request.urlopen(req, timeout=60) as r:
@@ -48,6 +44,21 @@ def fetch(model, run):
         return e.code, body
     except (urllib.error.URLError, TimeoutError, OSError) as e:   # offline, DNS, timeout
         return 0, {"reason": f"network error: {e}"}
+
+def fetch(model, run, retries=(5, 20, 60)):
+    """One model run. Transient failures (network, 429, 5xx) are retried after 5, 20, 60 s."""
+    q = {"latitude": SITE_LAT, "longitude": SITE_LON, "run": run.strftime("%Y-%m-%dT%H:%M"),
+         "hourly": ",".join(OM_HOURLY_VARS), "models": model,
+         "wind_speed_unit": "ms", "timezone": "GMT"}
+    url = OM_SINGLE_RUNS_URL + "?" + urllib.parse.urlencode(q)
+    code, body = fetch_once(url)
+    for wait in retries:
+        if code not in (0, 429, 500, 502, 503, 504):
+            break
+        print(f"{model} {run:%Y%m%d%H}: {code} {body.get('reason')} - retry in {wait}s", file=sys.stderr)
+        time.sleep(wait)
+        code, body = fetch_once(url)
+    return code, body
 
 def save(model, run, payload, p):
     h = payload["hourly"]
