@@ -53,4 +53,15 @@ assert not any(f.endswith(".csv.gz") for _,_,fs in os.walk(config.RAW/"nwp"/"gfs
 cn.fetch = lambda m, r: (0, {"reason": "network error: offline"})
 sys.argv=["x","--models","ecmwf_ifs","--since","2026-11-01"]; assert cn.main() == 1
 assert not (config.RAW/"nwp"/"ecmwf_ifs"/"_unavailable.txt").exists()
+# Taipower unreachable: soft-pass while the last reading is fresh, hard-fail once it is stale
+def down(): raise RuntimeError("all Taipower URLs failed")
+ct.fetch = down
+now_tw = datetime.now(timezone.utc).replace(tzinfo=None) + timedelta(hours=8)
+ct.STATE.write_text((now_tw - timedelta(minutes=12)).strftime("%Y-%m-%d %H:%M"))
+assert ct.main() == 0
+ct.STATE.write_text((now_tw - timedelta(minutes=45)).strftime("%Y-%m-%d %H:%M"))
+try:
+    ct.main(); raise AssertionError("stale data must fail")
+except RuntimeError:
+    pass
 print("ALL TESTS PASSED")
