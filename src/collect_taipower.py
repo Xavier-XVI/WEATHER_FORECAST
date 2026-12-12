@@ -8,7 +8,7 @@ Outputs (times in Taiwan time, UTC+8):
 Skips writing if the feed's timestamp has not changed since the last run.
 """
 import csv, html, json, re, sys, time, urllib.request
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from config import RAW, TAIPOWER_LIVE_URLS, USER_AGENT, SITE_UNIT_NAME, ensure_dirs
 
 OUT_DIR = RAW / "taipower_live"
@@ -57,23 +57,37 @@ def parse(payload):
                     "net_mw": round(sum(t["net_mw"] for t in tot), 1)})
     return data_time, rows, tot
 
-def fetch(attempts=3, wait=10):
-    """Try each live URL in turn (each up to 3 times, 10 s apart: GitHub runners sometimes
-    time out on the TLS handshake); return the first JSON payload. Raise if all fail."""
+def fetch(waits=(10, 20, 40), timeout=25):
+    """Try each live URL in turn; the official one up to 4 times (waits 10/20/40 s, spread
+    over ~3 min, because Taipower sometimes stalls TLS handshakes from GitHub's servers).
+    Return the first JSON payload. Raise if all fail."""
     errors = []
     for url in TAIPOWER_LIVE_URLS:
-        for i in range(attempts):
+        for i in range(len(waits) + 1):
             try:
                 req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
-                with urllib.request.urlopen(req, timeout=30) as resp:
+                with urllib.request.urlopen(req, timeout=timeout) as resp:
                     return json.loads(resp.read().decode("utf-8-sig"))
             except Exception as e:      # HTTP 403, timeout, bad JSON...
                 errors.append(f"{url} -> {e}")
                 print(f"WARN try {i + 1} {url} -> {e}", file=sys.stderr)
-                if "403" in str(e) or i == attempts - 1:
+                if "403" in str(e) or i == len(waits):
                     break               # refused: retrying won't help
-                time.sleep(wait)
+                time.sleep(waits[i])
     raise RuntimeError("all Taipower URLs failed: " + " | ".join(errors))
+
+STALE_AFTER = timedelta(minutes=30)     # feed is 10-min + a few minutes' lag
+
+def last_saved_age():
+    """Age of the newest saved reading (Taiwan time), or None if nothing saved yet."""
+    if not STATE.exists():
+        return None
+    try:
+        last = datetime.strptime(STATE.read_text().strip(), "%Y-%m-%d %H:%M")
+    except ValueError:
+        return None
+    now_tw = datetime.now(timezone.utc).replace(tzinfo=None) + timedelta(hours=8)
+    return now_tw - last
 
 def append(path, fields, records):
     """Append records; if the file has an older header, rewrite it with the new columns first."""
@@ -94,7 +108,17 @@ def append(path, fields, records):
 
 def main():
     ensure_dirs(); OUT_DIR.mkdir(parents=True, exist_ok=True); TOT_DIR.mkdir(parents=True, exist_ok=True)
-    data_time, rows, totals = parse(fetch())
+    try:
+        payload = fetch()
+    except RuntimeError as e:
+        age = last_saved_age()
+        if age is not None and age <= STALE_AFTER:
+            # a missed run is covered by the next one (runs every 5 min, feed every 10 min)
+            print(f"::warning::Taipower unreachable this run; last reading {int(age.total_seconds() // 60)} min old, so no data lost yet")
+            return 0
+        print(f"::error::No Taipower reading saved for {age} - data is being lost", file=sys.stderr)
+        raise
+    data_time, rows, totals = parse(payload)
     if not data_time or not rows:
         print("ERROR: feed returned no time or no wind rows", file=sys.stderr); return 1
     if STATE.exists() and STATE.read_text().strip() == data_time:
